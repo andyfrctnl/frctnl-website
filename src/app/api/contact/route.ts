@@ -1,116 +1,6 @@
 import { Resend } from "resend";
+import { sendLeadToGHL } from "@/lib/ghl";
 import { site } from "@/lib/site";
-
-const HUBSPOT_API = "https://api.hubapi.com";
-
-async function syncToHubSpot({
-  name,
-  email,
-  phone,
-  company,
-  service,
-  budget,
-  message,
-}: {
-  name: string;
-  email: string;
-  phone?: string;
-  company?: string;
-  service?: string;
-  budget?: string;
-  message: string;
-}) {
-  const token = process.env.HUBSPOT_ACCESS_TOKEN;
-  if (!token) return;
-
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-  };
-
-  const [firstname, ...rest] = name.trim().split(/\s+/);
-  const lastname = rest.join(" ");
-
-  const properties: Record<string, string> = {
-    email,
-    firstname,
-    ...(lastname && { lastname }),
-    ...(phone && { phone }),
-    ...(company && { company }),
-  };
-
-  // Find an existing contact by email so repeat inquiries update the same
-  // record instead of erroring on a duplicate.
-  const searchRes = await fetch(
-    `${HUBSPOT_API}/crm/v3/objects/contacts/search`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        filterGroups: [
-          { filters: [{ propertyName: "email", operator: "EQ", value: email }] },
-        ],
-        limit: 1,
-      }),
-    }
-  );
-  const searchData = await searchRes.json();
-  const existingId = searchData?.results?.[0]?.id as string | undefined;
-
-  let contactId = existingId;
-
-  if (existingId) {
-    await fetch(`${HUBSPOT_API}/crm/v3/objects/contacts/${existingId}`, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ properties }),
-    });
-  } else {
-    const createRes = await fetch(`${HUBSPOT_API}/crm/v3/objects/contacts`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ properties }),
-    });
-    const createData = await createRes.json();
-    if (!createRes.ok) {
-      console.error("HubSpot contact create error:", createData);
-      return;
-    }
-    contactId = createData.id;
-  }
-
-  if (!contactId) return;
-
-  // Log the inquiry details as a note on the contact so context isn't lost.
-  const noteLines = [
-    service && `Service: ${service}`,
-    budget && `Budget: ${budget}`,
-    "",
-    message,
-  ].filter(Boolean);
-
-  await fetch(`${HUBSPOT_API}/crm/v3/objects/notes`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      properties: {
-        hs_note_body: noteLines.join("\n"),
-        hs_timestamp: Date.now(),
-      },
-      associations: [
-        {
-          to: { id: contactId },
-          types: [
-            {
-              associationCategory: "HUBSPOT_DEFINED",
-              associationTypeId: 202,
-            },
-          ],
-        },
-      ],
-    }),
-  });
-}
 
 export async function POST(request: Request) {
   const body = await request.json();
@@ -162,10 +52,10 @@ export async function POST(request: Request) {
     );
   }
 
-  // Best-effort CRM sync — a HubSpot hiccup shouldn't fail the whole
+  // Best-effort CRM sync — a GoHighLevel hiccup shouldn't fail the whole
   // submission when the email already went out successfully.
   try {
-    await syncToHubSpot({
+    await sendLeadToGHL({
       name,
       email,
       phone,
@@ -174,8 +64,8 @@ export async function POST(request: Request) {
       budget,
       message,
     });
-  } catch (hubspotError) {
-    console.error("HubSpot sync error:", hubspotError);
+  } catch (ghlError) {
+    console.error("GoHighLevel sync error:", ghlError);
   }
 
   return Response.json({ ok: true });
